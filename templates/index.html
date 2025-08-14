@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>DeepSeek Chatbot</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='/styles.css') }}">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/themes/prism-tomorrow.min.css" rel="stylesheet" />
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        
+        .chat-container {
+            height: 70vh;
+            overflow-y: auto;
+            border: 1px solid #ccc;
+            padding: 20px;
+            margin-bottom: 20px;
+            border-radius: 5px;
+        }
+        
+        .input-container {
+            display: flex;
+            gap: 10px;
+        }
+        
+        #message-input {
+            flex-grow: 1;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+        }
+        
+        button {
+            padding: 10px 20px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        
+        button:hover {
+            background-color: #0056b3;
+        }
+
+        button:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <h1>DeepSeek Chatbot</h1>
+    
+    <div class="chat-container" id="chat-container">
+        {% for message in messages %}
+            <div class="message {% if message.role == 'user' %}user-message{% else %}assistant-message{% endif %}">
+                {{ message.content }}
+            </div>
+        {% endfor %}
+    </div>
+    
+    <div class="spinner" id="loading-spinner"></div>
+
+    <form id="chat-form" class="input-container">
+        <input type="text" id="message-input" name="message" placeholder="Type your message..." required>
+        <button type="submit" id="send-button">Send</button>
+    </form>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/components/prism-javascript.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/components/prism-json.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.24.1/components/prism-bash.min.js"></script>
+    <script>
+        const chatForm = document.getElementById('chat-form');
+        const messageInput = document.getElementById('message-input');
+        const chatContainer = document.getElementById('chat-container');
+        const sendButton = document.getElementById('send-button');
+        const loadingSpinner = document.getElementById('loading-spinner');
+
+        chatForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const message = messageInput.value.trim();
+            if (!message) return;
+
+            // Disable input and button
+            messageInput.value = '';
+            messageInput.disabled = true;
+            sendButton.disabled = true;
+            
+            // Add user message immediately
+            appendMessage('user', message);
+            
+            // Show loading spinner
+            loadingSpinner.style.display = 'block';
+            
+            try {
+                // Send message to server
+                const formData = new FormData();
+                formData.append('message', message);
+                
+                const response = await fetch('/chat', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                // Create a new message div for the assistant's response
+                const assistantDiv = document.createElement('div');
+                assistantDiv.className = 'message assistant-message';
+                chatContainer.appendChild(assistantDiv);
+
+                let currentCodeBlock = null;
+                let isInCodeBlock = false;
+                let codeLanguage = '';
+                let codeContent = '';
+
+                // Set up EventSource for SSE
+                const eventSource = new EventSource(`/stream?message=${encodeURIComponent(message)}`);
+                let buffer = '';
+                
+                eventSource.onmessage = (event) => {
+                    try {
+                        if (event.data === '[DONE]') {
+                            eventSource.close();
+                            loadingSpinner.style.display = 'none';
+                            messageInput.disabled = false;
+                            sendButton.disabled = false;
+                            messageInput.focus();
+                            return;
+                        }
+
+                        const data = JSON.parse(event.data);
+                        const content = data.content;
+                        if (!content) return;
+
+                        buffer += content;
+                        
+                        // Check for code block markers
+                        if (buffer.includes('```')) {
+                            const codeBlockStart = buffer.indexOf('```');
+                            if (codeBlockStart !== -1 && !isInCodeBlock) {
+                                // Process text before code block
+                                if (codeBlockStart > 0) {
+                                    const textBefore = buffer.substring(0, codeBlockStart);
+                                    const textNode = document.createTextNode(textBefore);
+                                    assistantDiv.appendChild(textNode);
+                                }
+
+                                // Start code block
+                                const remainingText = buffer.substring(codeBlockStart);
+                                const codeBlockMatch = remainingText.match(/```(\w+)?/);
+                                if (codeBlockMatch) {
+                                    isInCodeBlock = true;
+                                    codeLanguage = codeBlockMatch[1] || 'plaintext';
+                                    currentCodeBlock = document.createElement('pre');
+                                    const codeElement = document.createElement('code');
+                                    codeElement.className = `language-${codeLanguage}`;
+                                    currentCodeBlock.appendChild(codeElement);
+                                    
+                                    // Add copy button
+                                    const copyButton = document.createElement('button');
+                                    copyButton.className = 'copy-button';
+                                    copyButton.textContent = 'Copy';
+                                    copyButton.onclick = () => {
+                                        navigator.clipboard.writeText(codeContent);
+                                        copyButton.textContent = 'Copied!';
+                                        setTimeout(() => {
+                                            copyButton.textContent = 'Copy';
+                                        }, 2000);
+                                    };
+                                    currentCodeBlock.appendChild(copyButton);
+                                    
+                                    assistantDiv.appendChild(currentCodeBlock);
+                                    buffer = remainingText.substring(codeBlockMatch[0].length);
+                                }
+                            } else if (isInCodeBlock && buffer.includes('```')) {
+                                // End code block
+                                const codeBlockEnd = buffer.indexOf('```');
+                                const codeText = buffer.substring(0, codeBlockEnd);
+                                codeContent += codeText;
+                                currentCodeBlock.querySelector('code').textContent = codeContent;
+                                Prism.highlightElement(currentCodeBlock.querySelector('code'));
+                                
+                                isInCodeBlock = false;
+                                currentCodeBlock = null;
+                                codeContent = '';
+                                buffer = buffer.substring(codeBlockEnd + 3);
+                                
+                                if (buffer) {
+                                    const textNode = document.createTextNode(buffer);
+                                    assistantDiv.appendChild(textNode);
+                                    buffer = '';
+                                }
+                            }
+                        }
+
+                        if (isInCodeBlock) {
+                            // Accumulate code content
+                            codeContent += buffer;
+                            currentCodeBlock.querySelector('code').textContent = codeContent;
+                            Prism.highlightElement(currentCodeBlock.querySelector('code'));
+                            buffer = '';
+                        } else if (!buffer.includes('```')) {
+                            // Regular text content
+                            const textNode = document.createTextNode(buffer);
+                            assistantDiv.appendChild(textNode);
+                            buffer = '';
+                        }
+                        chatContainer.scrollTop = chatContainer.scrollHeight;
+                    } catch (e) {
+                        console.error('Error parsing SSE data:', e);
+                    }
+                };
+
+                eventSource.onerror = () => {
+                    eventSource.close();
+                    loadingSpinner.style.display = 'none';
+                    messageInput.disabled = false;
+                    sendButton.disabled = false;
+                    messageInput.focus();
+                };
+            } catch (error) {
+                appendMessage('assistant', 'Error: Unable to get response from the server.');
+            } finally {
+                // Hide loading spinner and re-enable input
+                loadingSpinner.style.display = 'none';
+                messageInput.disabled = false;
+                sendButton.disabled = false;
+                messageInput.focus();
+            }
+        });
+
+        function appendMessage(role, content) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role}-message`;
+            messageDiv.textContent = content;
+            chatContainer.appendChild(messageDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        // Initial scroll to bottom
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+    </script>
+</body>
+</html>
